@@ -2,38 +2,42 @@
 # /check/WEB-07.sh
 # WEB-07 웹 서비스 경로 내 불필요한 파일 제거
 #
-# 명시된 절대 문서 경로에서 알려진 기본 배포 파일 이름의 존재를 확인한다.
-# [양호] 공개 경로에 불필요한 기본 파일이나 디렉터리가 없음
-# [수동 확인] 기본 문서 루트와 이름이 겹치는 정상 배포 파일은 배포 목록으로 확인한다.
+# 문서 경로(root·alias)에 Nginx 기본 설치 파일이 남아 있는지 확인한다. (가이드 NGINX Step 1)
+# [양호] 문서 경로에 기본 생성 파일(index.nginx-debian.html, 기본 index.html 등)이 없음
+# [취약] 문서 경로에 기본 생성 파일이 있음
+# [기준값] ALBATROSS_CCE_BASELINE의 "WEB-07": 없음
+#         기준값이 필요한데 없으면 판정을 보류하고 종료 코드 2를 반환한다.
 # [기준] 2026 KISA 상세가이드 290쪽
 # [실행] sudo bash check/WEB-07.sh (읽기 전용)
-# [종료 코드] 2=수동 확인 또는 증거 수집 불가
+# [종료 코드] 0=양호  1=취약  2=기준값 미지정 또는 증거 수집 불가
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 exec /usr/bin/python3 -I -B - <<'PY'
+import glob
 import json
+import os
+import pwd
+import re
 import subprocess
 import sys
-
-CODE = "WEB-07"
-
-import glob
-import re
 from collections import namedtuple
 from pathlib import Path
+
+CODE = "WEB-07"
 
 MAIN = Path("/etc/nginx/nginx.conf")
 TOKEN = re.compile(
     r"""\s+|\#[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[;{}]|"""
     r"""(?:\\.|\$\{[a-zA-Z0-9_]+\}|[^\s;{}'"\\#])+"""
 )
+DEFAULT_ROOTS = {Path("/usr/share/nginx/html"), Path("/var/www/html"), Path("/usr/local/nginx/html")}
+
+# scope는 바깥 블록들의 (이름, 인자, 고유번호) 목록이고, uid는 블록 지시자 자신의 고유번호다.
+Directive = namedtuple("Directive", ("name", "args", "context", "block", "scope", "uid"))
 
 
-Directive = namedtuple("Directive", ("name", "args", "context", "block"))
-
-
-def directives(content):
-    context, words = [], []
+def directives(content, origin):
+    stack, words = [], []
     position = 0
     for token in TOKEN.finditer(content):
         if token.start() != position:
@@ -42,18 +46,20 @@ def directives(content):
         value = token[0]
         if not value.strip() or value.startswith("#"):
             continue
-        if value == "}" and context and not words:
-            context.pop()
+        if value == "}" and stack and not words:
+            stack.pop()
         elif value in (";", "{") and words:
-            yield Directive(words[0], tuple(words[1:]), tuple(context), value == "{")
+            uid = (origin, token.start()) if value == "{" else None
+            yield Directive(words[0], tuple(words[1:]), tuple(name for name, _, _ in stack),
+                            value == "{", tuple(stack), uid)
             if value == "{":
-                context.append(words[0])
+                stack.append((words[0], tuple(words[1:]), uid))
             words.clear()
         elif value in (";", "{", "}"):
             raise ValueError("Nginx 설정 블록이 올바르지 않습니다.")
         else:
             words.append(value.strip("\"'"))
-    if position != len(content) or context or words:
+    if position != len(content) or stack or words:
         raise ValueError("Nginx 설정을 끝까지 읽지 못했습니다.")
 
 
@@ -64,50 +70,124 @@ def configuration():
     if not start.strip() or re.search(r"(?:^|\s)-(?:c|p|g|e)", start):
         raise ValueError("Nginx 서비스의 기본 설정 경로를 확인하지 못했습니다.")
 
-    def expand(path, inherited=(), parents=()):
+    def expand(path, context=(), scope=(), parents=()):
         resolved = path.resolve(strict=True)
         if resolved in parents or len(parents) >= 64 or not resolved.is_file():
             raise ValueError("Nginx include 구조를 해석하지 못했습니다.")
-        for item in directives(resolved.read_text(encoding="utf-8")):
-            context = inherited + item.context
-            if {"map", "geo", "types", "split_clients"}.intersection(context):
+        for item in directives(resolved.read_text(encoding="utf-8"), str(resolved)):
+            full = context + item.context
+            if {"map", "geo", "types", "split_clients"}.intersection(full):
                 continue
             if item.name != "include":
-                yield Directive(item.name, item.args, context, item.block)
+                yield item._replace(context=full, scope=scope + item.scope)
                 continue
             if len(item.args) != 1 or "\\" in item.args[0]:
                 raise ValueError("Nginx include 경로를 확인하지 못했습니다.")
             pattern = str(MAIN.parent / item.args[0])
             included = sorted(glob.glob(pattern)) if glob.has_magic(pattern) else [pattern]
             for candidate in included:
-                yield from expand(Path(candidate), context, (*parents, resolved))
+                yield from expand(Path(candidate), full, scope + item.scope, (*parents, resolved))
 
     items = tuple(expand(MAIN))
     if not any(item.name == "server" and item.block and item.context == ("http",) for item in items):
         raise ValueError("Nginx HTTP 가상 호스트를 확인하지 못했습니다.")
     return items
 
+
 def http_directives():
     return tuple(item for item in configuration() if item.context[:1] == ("http",))
+
+
+def servers(items):
+    return [item for item in items if item.name == "server" and item.block and item.context == ("http",)]
+
+
+def inside(item, block):
+    return any(uid == block.uid for _, _, uid in item.scope)
+
+
+def directly(item, uid):
+    """item이 uid 블록 바로 안(하위 블록 아님)에 있는지 확인한다."""
+    return bool(item.scope) and item.scope[-1][2] == uid
+
+
+def effective(items, chain, name):
+    """블록 체인(바깥→안쪽 uid 목록)에서 가장 안쪽에 직접 선언된 name 지시자를 돌려준다."""
+    for uid in reversed(chain):
+        found = [item for item in items if item.name == name and directly(item, uid)]
+        if found:
+            return found
+    return []
+
+
+def chain_of(block):
+    return [uid for _, _, uid in block.scope] + [block.uid]
+
+
+def server_label(items, server):
+    names = [item.args for item in items if item.name == "server_name" and directly(item, server.uid)]
+    listens = [item.args[0] for item in items if item.name == "listen" and directly(item, server.uid) and item.args]
+    label = " ".join(names[0]) if names and names[0] else "이름 없음"
+    return f"{label}({', '.join(listens) or '80'})"
 
 
 def local_paths(items, names):
     values = {item.args[0] for item in items if item.name in names and len(item.args) == 1}
     absolute = {Path(value) for value in values if value.startswith("/") and "$" not in value}
-    return absolute, len(values) - len(absolute)
+    relative = {value for value in values if not value.startswith("/") and "$" not in value}
+    dynamic = len(values) - len(absolute) - len(relative)
+    # 상대 root는 Nginx 설치 prefix 기준이며 배포판 기본 prefix의 html이 기본 경로다.
+    absolute |= {Path("/usr/share/nginx") / value for value in relative}
+    return absolute, dynamic
+
+
+def baseline():
+    """mgmt가 ALBATROSS_CCE_BASELINE으로 넘긴 기준값 중 이 항목의 값을 읽는다."""
+    try:
+        data = json.loads(os.environ.get("ALBATROSS_CCE_BASELINE") or "{}")
+    except ValueError:
+        raise ValueError("ALBATROSS_CCE_BASELINE이 올바른 JSON이 아닙니다.") from None
+    section = data.get(CODE) if isinstance(data, dict) else None
+    return section if isinstance(section, dict) else {}
+
+
+def names(section, key):
+    value = section.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise ValueError(f"기준값 {CODE}.{key}는 문자열 목록이어야 합니다.")
+    return set(value)
+
+
+def listed(values, limit=10):
+    values = sorted(str(value) for value in values)
+    text = ", ".join(values[:limit]) or "없음"
+    return text + (f" 외 {len(values) - limit}개" if len(values) > limit else "")
+
+
+def missing(key):
+    return f"기준값 {CODE}.{key}가 지정되지 않아 판정을 보류합니다."
+
+CANDIDATES = ("index.nginx-debian.html", "nginx-logo.png", "poweredby.png", "50x.html")
+
+
+def default_index(path):
+    try:
+        return "Welcome to nginx" in path.read_text(encoding="utf-8", errors="replace")[:4096]
+    except OSError:
+        return False
 
 
 def collect_evidence():
-    roots, unresolved = local_paths(http_directives(), {"root", "alias"})
-    candidates = ("index.nginx-debian.html", "nginx-logo.png", "poweredby.png", "50x.html")
-    hits = []
-    for name in candidates:
-        count = sum((root / name).is_file() for root in roots)
-        if count:
-            hits.append(f"{name} {count}개")
-    matches = ", ".join(hits) or "없음"
-    return (f"명시된 절대 경로 {len(roots)}개, 상대·변수 경로 {unresolved}개, 기본 파일 후보 {matches}. "
-            "기본 문서 루트와 index.html을 포함한 실제 게시 파일을 배포 목록과 대조하세요.")
+    roots, dynamic = local_paths(http_directives(), {"root", "alias"})
+    hits = [str(root / name) for root in roots for name in CANDIDATES if (root / name).is_file()]
+    hits += [str(root / "index.html") for root in roots if default_index(root / "index.html")]
+    if hits:
+        return 1, f"문서 경로에 기본 생성 파일 {len(hits)}개가 있습니다: {listed(hits)}"
+    if dynamic:
+        return 2, f"확인한 문서 경로 {len(roots)}개에는 기본 파일이 없지만 변수 경로 {dynamic}개는 확인하지 못했습니다."
+    return 0, f"문서 경로 {len(roots)}개에 기본 생성 파일이 없습니다."
 
 
 def command(*args):
@@ -118,16 +198,17 @@ def command(*args):
 
 
 def report():
+    verdict = 2
     try:
-        evidence = collect_evidence()
+        verdict, evidence = collect_evidence()
     except ValueError as exc:
         evidence = str(exc)
     except (OSError, RuntimeError, subprocess.SubprocessError):
         evidence = "실행 상태나 파일을 읽지 못했습니다."
     print(json.dumps({"schema_version": 1, "code": CODE,
-                      "status": "fail",
+                      "status": "pass" if verdict == 0 else "fail",
                       "evidence": evidence[:1024]}, ensure_ascii=False))
-    return 2
+    return verdict
 
 
 sys.exit(report())

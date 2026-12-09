@@ -2,38 +2,42 @@
 # /check/WEB-22.sh
 # WEB-22 에러 페이지 관리
 #
-# HTTP error_page 선언과 명시된 4xx·5xx 코드를 확인한다.
-# [양호] 필수 오류 코드에 전용 페이지가 지정되고 내부 정보가 노출되지 않음
-# [수동 확인] 가상 호스트별 실제 오류 응답과 내부 정보 노출 여부를 확인한다.
+# server별로 적용되는 error_page가 필수 오류 코드를 모두 지정하는지 확인한다. (가이드 NGINX Step 1 예시: 404, 500, 502, 503, 504)
+# [양호] 모든 server에 필수 오류 코드의 별도 에러 페이지가 지정됨
+# [취약] 필수 오류 코드 중 에러 페이지가 지정되지 않은 server가 있음
+# [기준값] ALBATROSS_CCE_BASELINE의 "WEB-22": {"required_codes": ["404", "500", "502", "503", "504"]}  # 선택. 기본값은 가이드 예시
+#         기준값이 필요한데 없으면 판정을 보류하고 종료 코드 2를 반환한다.
 # [기준] 2026 KISA 상세가이드 338쪽
 # [실행] sudo bash check/WEB-22.sh (읽기 전용)
-# [종료 코드] 2=수동 확인 또는 증거 수집 불가
+# [종료 코드] 0=양호  1=취약  2=기준값 미지정 또는 증거 수집 불가
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 exec /usr/bin/python3 -I -B - <<'PY'
+import glob
 import json
+import os
+import pwd
+import re
 import subprocess
 import sys
-
-CODE = "WEB-22"
-
-import glob
-import re
 from collections import namedtuple
 from pathlib import Path
+
+CODE = "WEB-22"
 
 MAIN = Path("/etc/nginx/nginx.conf")
 TOKEN = re.compile(
     r"""\s+|\#[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[;{}]|"""
     r"""(?:\\.|\$\{[a-zA-Z0-9_]+\}|[^\s;{}'"\\#])+"""
 )
+DEFAULT_ROOTS = {Path("/usr/share/nginx/html"), Path("/var/www/html"), Path("/usr/local/nginx/html")}
+
+# scope는 바깥 블록들의 (이름, 인자, 고유번호) 목록이고, uid는 블록 지시자 자신의 고유번호다.
+Directive = namedtuple("Directive", ("name", "args", "context", "block", "scope", "uid"))
 
 
-Directive = namedtuple("Directive", ("name", "args", "context", "block"))
-
-
-def directives(content):
-    context, words = [], []
+def directives(content, origin):
+    stack, words = [], []
     position = 0
     for token in TOKEN.finditer(content):
         if token.start() != position:
@@ -42,18 +46,20 @@ def directives(content):
         value = token[0]
         if not value.strip() or value.startswith("#"):
             continue
-        if value == "}" and context and not words:
-            context.pop()
+        if value == "}" and stack and not words:
+            stack.pop()
         elif value in (";", "{") and words:
-            yield Directive(words[0], tuple(words[1:]), tuple(context), value == "{")
+            uid = (origin, token.start()) if value == "{" else None
+            yield Directive(words[0], tuple(words[1:]), tuple(name for name, _, _ in stack),
+                            value == "{", tuple(stack), uid)
             if value == "{":
-                context.append(words[0])
+                stack.append((words[0], tuple(words[1:]), uid))
             words.clear()
         elif value in (";", "{", "}"):
             raise ValueError("Nginx 설정 블록이 올바르지 않습니다.")
         else:
             words.append(value.strip("\"'"))
-    if position != len(content) or context or words:
+    if position != len(content) or stack or words:
         raise ValueError("Nginx 설정을 끝까지 읽지 못했습니다.")
 
 
@@ -64,39 +70,122 @@ def configuration():
     if not start.strip() or re.search(r"(?:^|\s)-(?:c|p|g|e)", start):
         raise ValueError("Nginx 서비스의 기본 설정 경로를 확인하지 못했습니다.")
 
-    def expand(path, inherited=(), parents=()):
+    def expand(path, context=(), scope=(), parents=()):
         resolved = path.resolve(strict=True)
         if resolved in parents or len(parents) >= 64 or not resolved.is_file():
             raise ValueError("Nginx include 구조를 해석하지 못했습니다.")
-        for item in directives(resolved.read_text(encoding="utf-8")):
-            context = inherited + item.context
-            if {"map", "geo", "types", "split_clients"}.intersection(context):
+        for item in directives(resolved.read_text(encoding="utf-8"), str(resolved)):
+            full = context + item.context
+            if {"map", "geo", "types", "split_clients"}.intersection(full):
                 continue
             if item.name != "include":
-                yield Directive(item.name, item.args, context, item.block)
+                yield item._replace(context=full, scope=scope + item.scope)
                 continue
             if len(item.args) != 1 or "\\" in item.args[0]:
                 raise ValueError("Nginx include 경로를 확인하지 못했습니다.")
             pattern = str(MAIN.parent / item.args[0])
             included = sorted(glob.glob(pattern)) if glob.has_magic(pattern) else [pattern]
             for candidate in included:
-                yield from expand(Path(candidate), context, (*parents, resolved))
+                yield from expand(Path(candidate), full, scope + item.scope, (*parents, resolved))
 
     items = tuple(expand(MAIN))
     if not any(item.name == "server" and item.block and item.context == ("http",) for item in items):
         raise ValueError("Nginx HTTP 가상 호스트를 확인하지 못했습니다.")
     return items
 
-def check():
+
+def http_directives():
+    return tuple(item for item in configuration() if item.context[:1] == ("http",))
+
+
+def servers(items):
+    return [item for item in items if item.name == "server" and item.block and item.context == ("http",)]
+
+
+def inside(item, block):
+    return any(uid == block.uid for _, _, uid in item.scope)
+
+
+def directly(item, uid):
+    """item이 uid 블록 바로 안(하위 블록 아님)에 있는지 확인한다."""
+    return bool(item.scope) and item.scope[-1][2] == uid
+
+
+def effective(items, chain, name):
+    """블록 체인(바깥→안쪽 uid 목록)에서 가장 안쪽에 직접 선언된 name 지시자를 돌려준다."""
+    for uid in reversed(chain):
+        found = [item for item in items if item.name == name and directly(item, uid)]
+        if found:
+            return found
+    return []
+
+
+def chain_of(block):
+    return [uid for _, _, uid in block.scope] + [block.uid]
+
+
+def server_label(items, server):
+    names = [item.args for item in items if item.name == "server_name" and directly(item, server.uid)]
+    listens = [item.args[0] for item in items if item.name == "listen" and directly(item, server.uid) and item.args]
+    label = " ".join(names[0]) if names and names[0] else "이름 없음"
+    return f"{label}({', '.join(listens) or '80'})"
+
+
+def local_paths(items, names):
+    values = {item.args[0] for item in items if item.name in names and len(item.args) == 1}
+    absolute = {Path(value) for value in values if value.startswith("/") and "$" not in value}
+    relative = {value for value in values if not value.startswith("/") and "$" not in value}
+    dynamic = len(values) - len(absolute) - len(relative)
+    # 상대 root는 Nginx 설치 prefix 기준이며 배포판 기본 prefix의 html이 기본 경로다.
+    absolute |= {Path("/usr/share/nginx") / value for value in relative}
+    return absolute, dynamic
+
+
+def baseline():
+    """mgmt가 ALBATROSS_CCE_BASELINE으로 넘긴 기준값 중 이 항목의 값을 읽는다."""
+    try:
+        data = json.loads(os.environ.get("ALBATROSS_CCE_BASELINE") or "{}")
+    except ValueError:
+        raise ValueError("ALBATROSS_CCE_BASELINE이 올바른 JSON이 아닙니다.") from None
+    section = data.get(CODE) if isinstance(data, dict) else None
+    return section if isinstance(section, dict) else {}
+
+
+def names(section, key):
+    value = section.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        raise ValueError(f"기준값 {CODE}.{key}는 문자열 목록이어야 합니다.")
+    return set(value)
+
+
+def listed(values, limit=10):
+    values = sorted(str(value) for value in values)
+    text = ", ".join(values[:limit]) or "없음"
+    return text + (f" 외 {len(values) - limit}개" if len(values) > limit else "")
+
+
+def missing(key):
+    return f"기준값 {CODE}.{key}가 지정되지 않아 판정을 보류합니다."
+
+GUIDE_CODES = {"404", "500", "502", "503", "504"}
+
+
+def collect_evidence():
     items = configuration()
-    pages = [item for item in items if item.name == "error_page" and item.context[:1] == ("http",)]
-    if not pages:
-        return "unknown", "Nginx error_page 설정 0건. 상위 프록시와 앱의 실제 오류 응답을 확인하세요."
-    codes = sorted({arg for item in pages for arg in item.args[:-1]
-                    if re.fullmatch(r"[45][0-9]{2}", arg)})
-    coverage = ", ".join(codes) or "확인 불가"
-    return "unknown", (f"Nginx error_page 설정 {len(pages)}건, 설정된 오류 코드: {coverage}. "
-                       "가상 호스트별 적용 범위와 실제 오류 응답의 내부 정보 노출을 확인하세요.")
+    required = names(baseline(), "required_codes") or GUIDE_CODES
+    gaps = []
+    for server in servers(items):
+        pages = effective(items, chain_of(server), "error_page")
+        covered = {arg for item in pages for arg in item.args[:-1] if re.fullmatch(r"[45][0-9]{2}", arg)}
+        lacking = required - covered
+        if lacking:
+            gaps.append(f"{server_label(items, server)} 누락 {','.join(sorted(lacking))}")
+    count = len(servers(items))
+    if gaps:
+        return 1, f"에러 페이지가 지정되지 않은 server {len(gaps)}/{count}개: {listed(gaps, 5)}"
+    return 0, f"server {count}개 모두 필수 오류 코드({','.join(sorted(required))})의 에러 페이지가 지정되어 있습니다."
 
 
 def command(*args):
@@ -107,16 +196,17 @@ def command(*args):
 
 
 def report():
+    verdict = 2
     try:
-        status, evidence = check()
+        verdict, evidence = collect_evidence()
     except ValueError as exc:
-        status, evidence = "unknown", str(exc)
-    except (OSError, subprocess.SubprocessError):
-        status, evidence = "unknown", "실행 상태나 파일을 읽지 못했습니다."
+        evidence = str(exc)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        evidence = "실행 상태나 파일을 읽지 못했습니다."
     print(json.dumps({"schema_version": 1, "code": CODE,
-                      "status": "pass" if status == "pass" else "fail",
+                      "status": "pass" if verdict == 0 else "fail",
                       "evidence": evidence[:1024]}, ensure_ascii=False))
-    return {"pass": 0, "fail": 1, "unknown": 2}[status]
+    return verdict
 
 
 sys.exit(report())
