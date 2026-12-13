@@ -211,7 +211,7 @@ def report():
     except (OSError, RuntimeError, subprocess.SubprocessError):
         evidence = "실행 상태나 파일을 읽지 못했습니다."
     print(json.dumps({"schema_version": 1, "code": CODE,
-                      "status": "pass" if verdict == 0 else "fail",
+                      "status": "pass" if verdict == 0 else "fail" if verdict == 1 else "unknown",
                       "evidence": evidence[:1024]}, ensure_ascii=False))
     return verdict
 

@@ -1,0 +1,243 @@
+{
+  "common_resolution_steps": [
+    "점검 JSON의 evidence에서 대상 설정 파일·directive·경로를 먼저 특정합니다. unknown이면 서비스 설정과 기준값을 보완하고 추측으로 변경하지 않습니다.",
+    "담당 서비스와 승인된 기준값을 확인하고 변경 티켓·백업·복구 계획을 준비합니다. 가능한 경우 staging에서 먼저 적용합니다.",
+    "적용 후에는 영향이 있는 경로·업로드·인증·upstream 기능을 함께 확인하고, 실패하면 사전에 마련한 복구 절차를 따릅니다."
+  ],
+  "controls": {
+    "WEB-01": {
+      "resolution_steps": [
+        "Nginx 자체와 관리 콘솔·애플리케이션의 인증 영역을 구분하고 기본/공유 관리자 계정이 있는 제품과 계정 소유자를 식별합니다.",
+        "관리 콘솔에서 기본 계정명을 변경하거나 기본 계정을 비활성화하고 개인별 관리자 계정을 만듭니다. 암호화된 비밀 저장소, MFA, 계정 회수 절차도 적용합니다."
+      ],
+      "verification_steps": [
+        "관리 콘솔에서 새 개인 계정의 MFA 로그인과 기본 계정 로그인 차단을 확인하고 계정 인벤토리를 증적으로 남깁니다."
+      ]
+    },
+    "WEB-02": {
+      "resolution_steps": [
+        "비밀번호 인증을 처리하는 애플리케이션·관리 콘솔·IdP를 식별하고 승인된 길이, 차단 목록, 재사용, MFA 기준을 정합니다.",
+        "해당 인증 제공자에 정책을 적용합니다. Nginx Basic Auth를 쓴다면 사용자별 강한 해시를 생성하고 계정 공유를 금지하며, 비밀을 명령행 인수나 저장소에 남기지 않습니다."
+      ],
+      "verification_steps": [
+        "정책 위반 비밀번호가 거부되고 승인된 테스트 계정은 로그인되는지 확인합니다. Basic Auth 파일에는 평문 비밀번호가 없는지 확인합니다."
+      ]
+    },
+    "WEB-03": {
+      "resolution_steps": [
+        "Nginx `auth_basic_user_file`과 WEB-03.password_files에 등록한 Tomcat/JEUS 인증 파일의 전체 경로를 확인합니다.",
+        "각 파일을 root 또는 실제 Nginx worker가 읽을 수 있는 전용 소유자로 두고 모드는 기준에 맞게 0600 이하로 제한합니다(예: `chown <worker-user> <file>` 후 `chmod 0600 <file>`). worker가 읽을 수 있는지 인증 시험으로 확인합니다."
+      ],
+      "verification_steps": [
+        "`stat`, `getfacl`로 파일 유형·소유권·모드·ACL을 확인하고 WEB-03.password_files 인벤토리가 완전한지 확인한 뒤 WEB-03을 재실행합니다."
+      ]
+    },
+    "WEB-04": {
+      "resolution_steps": [
+        "`sudo bash fix/WEB-04-fix.sh --dry-run`으로 수정 대상 파일과 autoindex 변경 계획을 확인합니다.",
+        "승인 후 자동 조치를 적용하거나 각 활성 설정에서 `autoindex on;`을 제거하고 필요한 경우 해당 context에 `autoindex off;`를 둡니다."
+      ],
+      "verification_steps": [
+        "적용 스크립트의 자동 재점검 외에도 디렉터리 URL이 파일 목록을 반환하지 않는지 시험합니다."
+      ]
+    },
+    "WEB-05": {
+      "resolution_steps": [
+        "Nginx 설정에서 `fastcgi_pass`, `uwsgi_pass`, `scgi_pass` 및 관련 location을 찾아 실제 스크립트 실행 경로를 인벤토리화합니다.",
+        "필요한 경로만 정확한 location으로 허용하고, 나머지 전달 규칙은 제거하거나 차단합니다. CGI가 불필요하면 관련 upstream·location도 제거합니다."
+      ],
+      "verification_steps": [
+        "`sudo nginx -t` 후 WEB-05를 재점검하고 허용 스크립트 경로는 동작하며 비허용 경로는 실행/전달되지 않는지 확인합니다."
+      ]
+    },
+    "WEB-06": {
+      "resolution_steps": [
+        "`root`·`alias`와 상위 디렉터리 경로를 확인하고 URL로 접근 가능해선 안 되는 설정·비밀·업로드 경로를 목록화합니다.",
+        "해당 경로에 인증 또는 `deny all;`/명시적 403·404 규칙을 적용합니다. 하위 location이 차단을 재허용하지 않는지 Nginx location 우선순위까지 검토합니다."
+      ],
+      "verification_steps": [
+        "`sudo nginx -t`와 WEB-06 재점검 후 상위 경로·비공개 URL이 403/404이며 정상 공개 경로는 유지되는지 확인합니다."
+      ]
+    },
+    "WEB-07": {
+      "resolution_steps": [
+        "각 document root와 alias에서 기본 설치 페이지, 샘플 앱, 백업·임시 파일을 찾아 파일 소유 부서와 운영 사용 여부를 확인합니다.",
+        "미사용 파일만 승인 후 격리/삭제합니다. 실제 서비스 파일은 먼저 백업하고 배포 산출물에서 재생성되지 않도록 배포 설정도 정리합니다."
+      ],
+      "verification_steps": [
+        "WEB-07을 재점검하고 발견된 파일 URL이 외부에서 제공되지 않으며 정상 서비스 페이지가 유지되는지 확인합니다."
+      ]
+    },
+    "WEB-08": {
+      "resolution_steps": [
+        "업무별 최대 요청 본문 크기와 정상 업로드 크기를 확인하고 Nginx·로드밸런서·애플리케이션의 허용 한도를 하나의 기준으로 정합니다.",
+        "필요한 http/server/location 범위에 `client_max_body_size <승인값>;`을 설정합니다. 무제한 값 `0`을 쓰지 말고 임시 저장 공간과 큰 요청의 서비스 영향도 확인합니다."
+      ],
+      "verification_steps": [
+        "`sudo nginx -t` 후 한도 이하 업로드가 성공하고 한도 초과 요청은 기대한 413 응답을 주는지 확인한 뒤 WEB-08을 재점검합니다."
+      ]
+    },
+    "WEB-09": {
+      "resolution_steps": [
+        "`user` directive, `ps -eo user,pid,args | grep '[n]ginx'`, systemd 유닛 및 capability를 확인합니다. master는 저포트 bind를 위해 root로 시작할 수 있지만 worker는 전용 비로그인 계정으로 실행해야 합니다.",
+        "worker 사용자와 파일 권한을 정합하게 맞춥니다. master를 무조건 비root로 바꾸지 말고, systemd capability·포트 바인딩·정적 파일 읽기·로그 쓰기를 staging에서 검증합니다."
+      ],
+      "verification_steps": [
+        "재시작 후 worker UID가 전용 계정인지, 서비스 포트·정적 자산·로그가 정상인지 확인하고 WEB-09를 재점검합니다."
+      ]
+    },
+    "WEB-10": {
+      "resolution_steps": [
+        "`proxy_pass`와 `upstream` 대상 주소를 운영 인벤토리·서비스 소유자·필요 포트와 대조합니다.",
+        "미승인 백엔드와 불필요한 프록시 location을 제거합니다. 필요한 경우 WEB-10.allowed_upstreams 기준을 확정하고 허용 대상만 설정합니다."
+      ],
+      "verification_steps": [
+        "`sudo nginx -t` 및 WEB-10 재점검 후 승인된 백엔드 연결은 유지되고 미승인 목적지 전달이 없는지 확인합니다."
+      ]
+    },
+    "WEB-11": {
+      "resolution_steps": [
+        "각 server block의 `root`와 `alias` 실경로를 확인하고, 공개 문서 루트와 애플리케이션 코드·설정·업로드 디렉터리를 분리합니다.",
+        "승인된 전용 웹 루트만 지정하고 해당 경로의 소유권·읽기 권한 및 배포 작업을 정리합니다. 심볼릭 링크가 예상 밖 경로로 빠지지 않는지 확인합니다."
+      ],
+      "verification_steps": [
+        "WEB-11을 재점검하고 대표 공개 파일과 차단 대상 설정 파일의 URL 접근을 시험합니다."
+      ]
+    },
+    "WEB-12": {
+      "resolution_steps": [
+        "웹 루트 아래의 심볼릭 링크를 찾아 실제 대상 경로, 배포·공유 의존성을 조사합니다.",
+        "불필요한 링크를 제거합니다. 필요한 링크를 유지해야 한다면 Nginx `disable_symlinks on;` 또는 승인된 `if_not_owner` 정책을 적용하고 링크 대상의 소유권을 통제합니다."
+      ],
+      "verification_steps": [
+        "`sudo nginx -t`와 WEB-12 재점검 후 허용 링크 기능과 경로 탈출 차단 동작을 시험합니다."
+      ]
+    },
+    "WEB-13": {
+      "resolution_steps": [
+        "URL 공개 경로에서 dotfile, 설정·백업 확장자, 소스 파일, 인증서 개인키가 노출될 수 있는 위치를 목록화합니다.",
+        "전역 또는 server/location 범위에 명시적 차단 규칙을 구성합니다. 예를 들어 `location ~ /\\. { deny all; }`는 필요한 well-known 경로를 별도로 허용해야 하므로 사이트 동작을 확인해 적용합니다."
+      ],
+      "verification_steps": [
+        "`sudo nginx -t` 후 대표 dotfile·백업·설정 URL이 403/404인지 확인하고 정상 공개 리소스는 계속 제공되는지 확인합니다."
+      ]
+    },
+    "WEB-14": {
+      "resolution_steps": [
+        "점검 결과의 Nginx 설정 파일·인증 파일·document root 경로마다 `stat`, `getfacl`, 필요 시 `ls -Z`로 소유자·모드·ACL·SELinux 문맥을 조사합니다.",
+        "설정·비밀 파일은 관리자만 수정하고 Nginx worker는 필요한 설정/콘텐츠만 읽도록 최소 권한을 적용합니다. 웹 루트 하위 파일에 재귀 권한 변경을 하기 전에 배포·업로드 기능 영향을 검토합니다."
+      ],
+      "verification_steps": [
+        "WEB-14 재점검, Nginx 설정 테스트, 대표 페이지 접근, 파일 쓰기 차단을 확인합니다."
+      ]
+    },
+    "WEB-15": {
+      "resolution_steps": [
+        "`fastcgi_pass`, `uwsgi_pass`, `scgi_pass`가 연결된 location과 정규식 우선순위를 목록화합니다. WEB-15.allowed_locations에는 승인된 스크립트 경로만 등록합니다.",
+        "불필요한 핸들러를 제거하고 필요한 경우 정적 파일이 실행 핸들러로 전달되지 않도록 확장자·경로를 좁게 매칭합니다. 기본 catch-all PHP 설정을 복사해 광범위하게 허용하지 않습니다."
+      ],
+      "verification_steps": [
+        "`sudo nginx -t`와 WEB-15 재점검 후 승인된 동적 endpoint와 비허용·정적 경로 전달 여부를 각각 시험합니다."
+      ]
+    },
+    "WEB-16": {
+      "resolution_steps": [
+        "`sudo bash fix/WEB-16-fix.sh --dry-run`으로 변경 계획을 확인합니다.",
+        "승인 후 자동 조치를 적용하거나 Nginx http context에 `server_tokens off;`를 설정합니다. 이 directive는 버전 노출을 줄이며 Server 헤더의 제품명까지 숨기지는 않습니다."
+      ],
+      "verification_steps": [
+        "자동 재점검 뒤 로컬·외부 HTTP 응답의 Server 헤더에 버전 번호가 없는지 확인합니다."
+      ]
+    },
+    "WEB-17": {
+      "resolution_steps": [
+        "각 server/location의 `alias`를 찾아 URL 가상 디렉터리와 실경로·소유 부서를 대조합니다.",
+        "미사용 alias를 제거합니다. 필요한 alias는 문서 루트 밖의 민감 파일을 가리키지 않게 하고 대상 디렉터리의 최소 읽기 권한을 적용합니다."
+      ],
+      "verification_steps": [
+        "WEB-17을 재점검하고 삭제한 URL은 더 이상 제공되지 않으며 승인된 별칭은 의도한 파일만 제공하는지 확인합니다."
+      ]
+    },
+    "WEB-18": {
+      "resolution_steps": [
+        "WebDAV를 사용하는 클라이언트·업로드 작업과 `dav_methods`/`dav_ext_methods` 설정 위치를 확인합니다.",
+        "WebDAV가 불필요하면 `sudo bash fix/WEB-18-fix.sh --dry-run`을 검토하고 승인·기능 영향 동의 후 자동 조치를 적용합니다. 필요하면 허용 메서드와 location을 최소화합니다."
+      ],
+      "verification_steps": [
+        "재점검 후 DAV 메서드가 차단되고 일반 웹 요청이 정상인지 확인합니다. WebDAV 의존 앱은 별도 기능 시험을 합니다."
+      ]
+    },
+    "WEB-19": {
+      "resolution_steps": [
+        "SSI를 사용하는 페이지와 `ssi` 설정의 적용 범위를 확인합니다.",
+        "SSI가 불필요하면 `sudo bash fix/WEB-19-fix.sh --dry-run`을 검토하고 기능 영향 동의 후 자동 조치를 적용합니다. 필요하면 승인된 경로만 `ssi off;`로 제한합니다."
+      ],
+      "verification_steps": [
+        "재점검 후 SSI directive가 비활성 상태인지 확인하고 SSI 템플릿을 쓰는 페이지가 의도대로 동작하는지 시험합니다."
+      ]
+    },
+    "WEB-20": {
+      "resolution_steps": [
+        "TLS가 Nginx, 로드밸런서(ALB), CDN 중 어디서 종료되는지 확인하고 기준값 및 외부 인증서 소유자를 기록합니다.",
+        "Nginx 종료라면 승인된 TLS 프로토콜·암호군·인증서 체인을 설정하고 개인키는 root/서비스 그룹만 읽도록 제한합니다. 외부 종료라면 외부 리스너와 내부 구간 암호화 정책을 확인합니다."
+      ],
+      "verification_steps": [
+        "Nginx 종료 위치와 실제 외부 TLS 연결·인증서 체인·만료일을 검사하고 WEB-20 결과를 대조합니다."
+      ]
+    },
+    "WEB-21": {
+      "resolution_steps": [
+        "HTTP 요청이 Nginx에 직접 도달하는지, ALB/CDN에서 TLS를 종료하는지 확인합니다.",
+        "Nginx 종료면 HTTP server block에서 HTTPS로 301/308 redirect를 설정합니다. ALB 종료면 listener redirect를 설정하고, 신뢰된 프록시에서 온 forwarded proto만 처리하도록 구성합니다."
+      ],
+      "verification_steps": [
+        "HTTP 요청이 HTTPS로 이동하고 redirect loop가 없는지 확인합니다. TLS 종료 계층 및 전달 헤더 정책을 WEB-21 결과와 대조합니다."
+      ]
+    },
+    "WEB-22": {
+      "resolution_steps": [
+        "각 server block의 4xx/5xx 응답과 기본 error page를 확인하고 업무상 필요한 오류 안내 페이지를 준비합니다.",
+        "승인된 `error_page`를 설정하고 원본 요청 URI가 내부 경로로 노출되지 않게 합니다. 오류 페이지에 버전, 파일 경로, upstream 주소, stack trace를 포함하지 않습니다."
+      ],
+      "verification_steps": [
+        "의도적으로 존재하지 않는 URL과 staging의 5xx 경로를 시험해 사용자 정의 페이지가 노출되고 내부 정보는 숨겨지는지 확인합니다."
+      ]
+    },
+    "WEB-23": {
+      "resolution_steps": [
+        "LDAP를 사용하는 앱·인증 모듈과 실제 TLS 연결 종단을 확인합니다. Nginx 자체가 LDAP를 처리하지 않으면 앱/프록시 담당자에게 설정 소유권을 명확히 합니다.",
+        "LDAP over TLS의 서버 인증서 검증을 켜고 승인된 서명 알고리즘과 CA를 사용합니다. 평문 LDAP, 인증서 검증 비활성화, 취약 서명 알고리즘을 제거합니다."
+      ],
+      "verification_steps": [
+        "인증서 오류 시 LDAP 연결이 실패하는지, 승인된 서버에서는 인증되는지 시험하고 WEB-23.password_files 등 필요한 인벤토리를 설정합니다."
+      ]
+    },
+    "WEB-24": {
+      "resolution_steps": [
+        "업로드 디렉터리가 `root`/`alias`로 공개되는지와 파일 실행 핸들러가 적용되는지 확인합니다.",
+        "업로드를 document root 밖의 전용 경로로 분리하고 전용 그룹·최소 쓰기 권한을 적용합니다. 반드시 공개해야 한다면 별도 다운로드 location으로 실행·스크립트 처리·목록 노출을 차단합니다."
+      ],
+      "verification_steps": [
+        "WEB-24 재점검 후 업로드 파일은 저장되지만 업로드 경로에서 실행되지 않고 권한 없는 사용자는 내려받을 수 없는지 확인합니다."
+      ]
+    },
+    "WEB-25": {
+      "resolution_steps": [
+        "`nginx -v`, 설치 패키지 공급자와 OS 보안 공지를 확인하고 지원되는 보안 업데이트 및 모듈 호환성을 결정합니다.",
+        "백업·점검 창·롤백 패키지를 확보해 승인된 패키지 관리자로 업데이트합니다. 메이저 버전 변경은 별도 검증하고 설정 diff를 검토합니다."
+      ],
+      "verification_steps": [
+        "업데이트 후 `nginx -t`, 버전·패키지 공지 확인, 서비스 상태, 로그 및 WEB-25 결과를 검증합니다."
+      ]
+    },
+    "WEB-26": {
+      "resolution_steps": [
+        "실제 access/error 로그 경로, logrotate 설정, 회전·압축 로그의 소유자·그룹·모드·ACL을 확인합니다.",
+        "일반 사용자의 읽기/쓰기 권한을 제거하되 Nginx master, logrotate, 중앙 로그 수집기가 필요한 접근을 유지하도록 소유권·그룹을 조정합니다. 로그 파일을 재귀적으로 chmod하지 않습니다."
+      ],
+      "verification_steps": [
+        "WEB-26 재점검 후 새 로그 생성·회전·수집이 정상이고 비인가 계정에서 읽기/수정이 차단되는지 확인합니다."
+      ]
+    }
+  }
+}
