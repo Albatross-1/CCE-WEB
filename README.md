@@ -47,7 +47,7 @@ sudo bash fix/WEB-04-fix.sh --rollback --backup-id "<backup_id>"
 
 자동 조치는 WEB-04(autoindex 비활성화), WEB-16(server_tokens 제한), WEB-18(WebDAV 비활성화), WEB-19(SSI 비활성화)입니다. WEB-18과 WEB-19는 기존 기능을 끌 수 있어 실제 적용에 `--accept-access-impact` 동의가 필요합니다. 적용 전 `/var/backups/kisa/<항목>/<백업-ID>/`에 설정 파일을 백업하고, `nginx -t`, reload, 해당 항목 재점검을 수행합니다. 재점검이 실패하면 자동 복구를 시도합니다. 롤백은 적용 이후 대상 파일이 바뀌지 않은 경우에만 허용됩니다. 그 밖의 항목은 애플리케이션·백엔드·TLS 종료 위치·경로별 맥락을 알아야 해서 수동 조치로 안내합니다. 점검 결과가 자동으로 나와도 변경의 안전한 값을 환경에서 결정해야 하면 조치는 수동일 수 있습니다.
 
-수동 항목은 해당 스크립트의 `--describe` 또는 기본 실행에서 항목별 `resolution_steps`와 `verification_steps`를 확인하세요. `--apply`를 지정해도 변경 없이 같은 해결 절차와 검증 방법을 안내 JSON에 담아 종료 코드 2를 반환합니다. 앱 계정, 비밀번호 정책, LDAP 등 Nginx 설정만으로 판정할 수 없는 항목은 담당 제품/인증 계층의 조치가 필요합니다. `--contract-version`은 계약 버전 2를 출력합니다.
+수동 항목은 `--describe` 또는 `--apply` 결과에서 `problem`(문제·위험), `impact`(조치 시 서비스 영향), `resolution_steps`(해결 절차), `verification_steps`(확인 방법)을 확인하세요. `--apply`를 지정해도 시스템은 변경하지 않고 같은 안내를 JSON으로 출력한 뒤 종료 코드 2를 반환합니다. 환경별 승인이 필요한 수동 항목에는 자동 실행 명령이나 자동 롤백 명령을 표시하지 않습니다. 앱 계정, 비밀번호 정책, LDAP 등 Nginx 설정만으로 판정할 수 없는 항목은 담당 제품/인증 계층의 조치가 필요합니다. `--contract-version`은 계약 버전 2를 출력합니다.
 
 Python 회귀 테스트는 `python3 -m unittest discover -s tests -v`로 실행합니다. README와 check/fix 목록 일치, 전체 점검 스크립트의 JSON·종료 코드 일치, 수동 조치의 무변경 계약, 모든 조치 설명 계약, Nginx include 파서와 자동 조치 계획을 검사합니다. 점검 테스트는 현재 호스트에서 읽기 전용 실행하므로 Nginx가 없으면 정상적으로 `unknown`을 받습니다. 실제 Nginx 판정은 대상 서비스가 설치된 격리 환경에서 확인해야 합니다. 자동 변경 `--apply`는 실행하지 않습니다.
 

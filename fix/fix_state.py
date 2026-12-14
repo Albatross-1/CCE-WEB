@@ -315,15 +315,23 @@ def add_remediation_guide(code, metadata, action_mode):
         catalog = json.loads(path.read_text(encoding="utf-8"))
         common = catalog["common_resolution_steps"]
         control = catalog["controls"][code]
+        problem = (metadata.get("problem") or metadata.get("description") or
+                   "점검 항목에서 확인할 위험을 설명합니다.")
+        impact = (metadata.get("impact") or
+                  "서비스별 영향은 대상 환경과 애플리케이션 의존성을 확인하세요.")
         resolution = control["resolution_steps"]
         verification = control["verification_steps"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise FixError(f"{code} 해결 안내를 읽지 못했습니다.") from exc
     if not all(isinstance(items, list) and items and
                all(isinstance(item, str) and item.strip() for item in items)
-               for items in (common, resolution, verification)):
+               for items in (common, resolution, verification)) or \
+            not all(isinstance(item, str) and item.strip()
+                    for item in (problem, impact)):
         raise FixError(f"{code} 해결 안내 형식이 올바르지 않습니다.")
     result = dict(metadata)
+    result["problem"] = problem
+    result["impact"] = impact
     execution_guidance = ("자동 조치 항목입니다. `--dry-run`에서 대상과 계획을 검토한 뒤, command_template에 표시된 동의 조건을 충족할 때만 적용합니다."
                           if action_mode == "auto" else
                           "수동 조치 항목입니다. `--apply`도 시스템을 변경하지 않으며, 아래 해결 단계를 담당자가 검토·적용해야 합니다.")
@@ -370,17 +378,21 @@ def main(argv):
     if len(args) == 1 and args[0] == "--describe":
         consent = metadata.get("consent_flag")
         command = ["sudo", "bash", f"fix/{script}", "--apply"]
+        rollback_command = ["sudo", "bash", f"fix/{script}", "--rollback",
+                            "--backup-id", "<backup_id>"]
         if consent:
             command.append(consent)
         if mode == "guide_only":
-            command = ["sudo", "bash", f"fix/{script}", "--describe"]
+            # Manual steps depend on application and deployment context. Do not
+            # present this guide command as an executable remediation or rollback.
+            command = []
+            rollback_command = []
         return emit({"schema_version": 1, "contract_version": CONTRACT_VERSION,
                      "code": code, "title": title, **metadata,
                      "guide_only": mode == "guide_only",
                      "requires_consent": consent is not None,
                      "command_template": command,
-                     "rollback_command": ["sudo", "bash", f"fix/{script}", "--rollback",
-                                          "--backup-id", "<backup_id>"]})
+                     "rollback_command": rollback_command})
     if args == ["--contract-version"]:
         print(str(CONTRACT_VERSION))
         return 0
@@ -428,7 +440,8 @@ def main(argv):
             raise FixError("수동 안내 항목에는 자동 롤백이 없습니다.")
         before, _ = run_check(code) if metadata.get("check_available") else (None, None)
         messages = []
-        for message in [metadata.get("description", ""), *metadata.get("guide", []),
+        for message in [metadata.get("problem", ""), metadata.get("impact", ""),
+                        metadata.get("description", ""), *metadata.get("guide", []),
                         *metadata["resolution_steps"], *metadata["verification_steps"]]:
             if message and message not in messages:
                 messages.append(message)
@@ -437,7 +450,8 @@ def main(argv):
                  "outcome": "manual_required" if operation == "apply" else "guide",
                  "reason": "manual_action_required", "backup_id": None,
                  "before": before, "after": None, "rollback": "not_available",
-                 "changed": False, "messages": messages,
+                 "changed": False, "problem": metadata["problem"],
+                 "impact": metadata["impact"], "messages": messages,
                  "resolution_steps": metadata["resolution_steps"],
                  "verification_steps": metadata["verification_steps"],
                  "platform_commands": metadata.get("platform_commands", [])}
